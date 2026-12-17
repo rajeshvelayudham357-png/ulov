@@ -220,6 +220,7 @@ allowedPages:["*"]
 const ADMIN_PAGE_PERMISSIONS = [
 { key:"dashboard", label:"Dashboard", path:"/dashboard" },
 { key:"analytics", label:"Analytics", path:"/analytics" },
+{ key:"gold-package-trends", label:"Gold Package Trends", path:"/gold-package-trends" },
 { key:"analytics-growth", label:"Growth & Business", path:"/analytics/growth" },
 { key:"users", label:"Users", path:"/users" },
 { key:"suspicious-users", label:"Suspicious Users", path:"/suspicious-users" },
@@ -247,6 +248,7 @@ const ADMIN_PAGE_PERMISSIONS = [
 { key:"revenue", label:"Revenue", path:"/revenue" },
 { key:"daily-revenue", label:"Day-wise Revenue", path:"/daily-revenue" },
 { key:"broadcast", label:"Broadcast", path:"/broadcast" },
+{ key:"female-chat-broadcast", label:"Send as Female", path:"/female-chat-broadcast" },
 { key:"scheduled-broadcast", label:"Scheduled Broadcast", path:"/scheduled-broadcast" },
 { key:"user-notify", label:"User Notify", path:"/user-notify" },
 { key:"female-scratch-reward", label:"Female Scratch Reward", path:"/female-scratch-reward" },
@@ -280,6 +282,7 @@ const ADMIN_PAGE_PERMISSIONS = [
 
 const ADMIN_PAGE_ACCESS_ALIASES = {
 "analytics-growth":["analytics"],
+"gold-package-trends":["analytics","recharge-revenue"],
 "active-users":["online-activity","users"],
 "male-wallet-coins":["male-users"],
 "male-engagement":["male-last-login","male-users"],
@@ -292,6 +295,7 @@ revenue:["recharge-revenue"],
 "withdrawal-settings":["payouts"],
 "referral-program":["payouts"],
 "scheduled-broadcast":["broadcast"],
+"female-chat-broadcast":["broadcast"],
 "female-scratch-claims":["female-scratch-reward"],
 "male-scratch-claims":["male-scratch-reward"],
 "male-daily-tasks":["daily-tasks"],

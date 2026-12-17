@@ -268,6 +268,13 @@ import {
 getRegularGoldPackagesAdminConfig,
 updateRegularGoldPackagesAdminConfig
 } from "../controllers/regularGoldPackages.controller.js";
+import { getGoldPackageTrendsAdmin } from "../controllers/goldPackageTrends.controller.js";
+import {
+  getFemaleChatBroadcastAudienceAdmin,
+  getFemaleChatBroadcastFemales,
+  getFemaleChatBroadcastMessages,
+  sendFemaleChatBroadcastAdmin,
+} from "../controllers/femaleChatBroadcast.controller.js";
 
 import {
   getGrowthBootstrap,
@@ -897,6 +904,36 @@ router.get(
   "/analytics/system",
   requirePageAccess("analytics"),
   getAnalyticsSystem
+);
+
+router.get(
+  "/gold-package-trends",
+  requirePageAccess("gold-package-trends"),
+  getGoldPackageTrendsAdmin
+);
+
+router.get(
+  "/female-chat-broadcast/messages",
+  requirePageAccess("female-chat-broadcast"),
+  getFemaleChatBroadcastMessages
+);
+
+router.get(
+  "/female-chat-broadcast/females",
+  requirePageAccess("female-chat-broadcast"),
+  getFemaleChatBroadcastFemales
+);
+
+router.get(
+  "/female-chat-broadcast/audience",
+  requirePageAccess("female-chat-broadcast"),
+  getFemaleChatBroadcastAudienceAdmin
+);
+
+router.post(
+  "/female-chat-broadcast",
+  requirePageAccess("female-chat-broadcast"),
+  sendFemaleChatBroadcastAdmin
 );
 
 router.get(
