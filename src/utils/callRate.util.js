@@ -4,6 +4,73 @@ export const DEFAULT_CALL_RATE_SETTINGS = {
   femaleEarningPercentage: 50,
 };
 
+export const DEFAULT_NIGHT_START = "01:00";
+export const DEFAULT_NIGHT_END = "07:00";
+const IST_OFFSET_MINUTES = 330;
+
+export const normalizeClockTime = (value, fallback = DEFAULT_NIGHT_START) => {
+  const match = String(value ?? "")
+    .trim()
+    .match(/^(\d{1,2}):(\d{2})$/);
+
+  if (!match) {
+    return fallback;
+  }
+
+  const hours = Number(match[1]);
+  const minutes = Number(match[2]);
+
+  if (
+    !Number.isInteger(hours) ||
+    !Number.isInteger(minutes) ||
+    hours < 0 ||
+    hours > 23 ||
+    minutes < 0 ||
+    minutes > 59
+  ) {
+    return fallback;
+  }
+
+  return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}`;
+};
+
+export const clockToMinutes = (clock) => {
+  const [hours, minutes] = normalizeClockTime(clock, "00:00")
+    .split(":")
+    .map(Number);
+  return hours * 60 + minutes;
+};
+
+export const getIstMinutesOfDay = (date = new Date()) => {
+  const instant = date instanceof Date ? date : new Date(date);
+  const shifted = new Date(instant.getTime() + IST_OFFSET_MINUTES * 60 * 1000);
+  return shifted.getUTCHours() * 60 + shifted.getUTCMinutes();
+};
+
+/**
+ * Daily window in IST. Start is inclusive, end is exclusive.
+ * A window that crosses midnight (22:00–06:00) is supported.
+ * Equal start and end never match.
+ */
+export const isWithinDailyTimeWindow = (date, startClock, endClock) => {
+  const start = clockToMinutes(
+    normalizeClockTime(startClock, DEFAULT_NIGHT_START)
+  );
+  const end = clockToMinutes(normalizeClockTime(endClock, DEFAULT_NIGHT_END));
+
+  if (start === end) {
+    return false;
+  }
+
+  const now = getIstMinutesOfDay(date);
+
+  if (start < end) {
+    return now >= start && now < end;
+  }
+
+  return now >= start || now < end;
+};
+
 export const toPositiveNumber = (value, fallback) =>
   Number.isFinite(Number(value)) && Number(value) >= 0
     ? Number(value)

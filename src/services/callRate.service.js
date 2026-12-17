@@ -6,6 +6,10 @@ import {
   computeCreatorEarnings,
   computeMaleCallCost,
   DEFAULT_CALL_RATE_SETTINGS,
+  DEFAULT_NIGHT_END,
+  DEFAULT_NIGHT_START,
+  isWithinDailyTimeWindow,
+  normalizeClockTime,
   parseOptionalRate,
   resolveEffectiveRate,
   toPositiveNumber,
@@ -18,6 +22,7 @@ const DEFAULT_COIN_VALUE = 69 / 160;
 
 let tableReady = false;
 let creatorTableReady = false;
+let nightExclusionReady = false;
 
 const ensureCallRateTable = async () => {
   if (tableReady) return;
@@ -46,7 +51,58 @@ const ensureCallRateTable = async () => {
     );
   } catch (_e) {}
 
+  for (const [column, definition] of [
+    ["nightRateEnabled", "TINYINT NOT NULL DEFAULT 0"],
+    ["nightEarningPercentage", "FLOAT NOT NULL DEFAULT 50"],
+    ["nightStartTime", "VARCHAR(5) NOT NULL DEFAULT '01:00'"],
+    ["nightEndTime", "VARCHAR(5) NOT NULL DEFAULT '07:00'"],
+  ]) {
+    try {
+      await sequelize.query(
+        `ALTER TABLE admin_call_rate_settings ADD COLUMN \`${column}\` ${definition}`
+      );
+    } catch (_error) {
+      // Column already exists.
+    }
+  }
+
   tableReady = true;
+};
+
+const ensureNightExclusionTable = async () => {
+  if (nightExclusionReady) return;
+
+  await sequelize.query(
+    `CREATE TABLE IF NOT EXISTS creator_night_rate_exclusions (
+      userId BIGINT NOT NULL PRIMARY KEY,
+      createdAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )`
+  );
+
+  nightExclusionReady = true;
+};
+
+const mapNightSettings = (row = {}) => {
+  const nightStartTime = normalizeClockTime(
+    row.nightStartTime,
+    DEFAULT_NIGHT_START
+  );
+  const nightEndTime = normalizeClockTime(row.nightEndTime, DEFAULT_NIGHT_END);
+  const nightRateEnabled = Number(row.nightRateEnabled) === 1;
+  const nightEarningPercentage = clampPercentage(
+    row.nightEarningPercentage,
+    DEFAULT_SETTINGS.femaleEarningPercentage
+  );
+
+  return {
+    nightRateEnabled,
+    nightEarningPercentage,
+    nightStartTime,
+    nightEndTime,
+    nightRateActiveNow:
+      nightRateEnabled &&
+      isWithinDailyTimeWindow(new Date(), nightStartTime, nightEndTime),
+  };
 };
 
 const ensureCreatorCallRateTable = async () => {
@@ -217,6 +273,7 @@ export const getCallRateSettings = async () => {
   );
 
   const row = rows[0] || DEFAULT_SETTINGS;
+  const night = mapNightSettings(row);
 
   return {
     voiceRatePerMinute:
@@ -225,7 +282,108 @@ export const getCallRateSettings = async () => {
       Number(row.videoRatePerMinute) || DEFAULT_SETTINGS.videoRatePerMinute,
     femaleEarningPercentage:
       Number(row.femaleEarningPercentage) || DEFAULT_SETTINGS.femaleEarningPercentage,
+    ...night,
     updatedAt: row.updatedAt || null,
+  };
+};
+
+export const isCreatorExcludedFromNightRate = async (creatorId) => {
+  await ensureNightExclusionTable();
+
+  if (!creatorId) return false;
+
+  const rows = await sequelize.query(
+    `SELECT userId
+     FROM creator_night_rate_exclusions
+     WHERE userId = :creatorId
+     LIMIT 1`,
+    {
+      replacements: { creatorId },
+      type: QueryTypes.SELECT,
+    }
+  );
+
+  return Boolean(rows[0]);
+};
+
+export const setCreatorNightRateExclusion = async (creatorId, excluded) => {
+  await ensureNightExclusionTable();
+
+  if (!creatorId) {
+    throw new Error("Creator is required");
+  }
+
+  if (excluded) {
+    await sequelize.query(
+      `INSERT IGNORE INTO creator_night_rate_exclusions (userId)
+       VALUES (:creatorId)`,
+      { replacements: { creatorId } }
+    );
+  } else {
+    await sequelize.query(
+      `DELETE FROM creator_night_rate_exclusions WHERE userId = :creatorId`,
+      { replacements: { creatorId } }
+    );
+  }
+
+  return { userId: Number(creatorId), excludeNightRate: Boolean(excluded) };
+};
+
+const listNightExcludedCreatorIds = async () => {
+  await ensureNightExclusionTable();
+
+  const rows = await sequelize.query(
+    `SELECT userId FROM creator_night_rate_exclusions`,
+    { type: QueryTypes.SELECT }
+  );
+
+  return new Set(rows.map((row) => Number(row.userId)));
+};
+
+/**
+ * Normal custom/global percentage, replaced by the nightly percentage when
+ * the daily window is active and this creator is not excluded.
+ */
+export const resolveCreatorEarningPercentage = async (
+  creatorId,
+  settings,
+  at = new Date()
+) => {
+  const fallback = settings.femaleEarningPercentage;
+  const basePercentage = await getCreatorEarningPercentage(creatorId, fallback);
+  const when = at instanceof Date ? at : new Date(at);
+  const moment = Number.isNaN(when.getTime()) ? new Date() : when;
+  const nightActive =
+    Boolean(settings.nightRateEnabled) &&
+    isWithinDailyTimeWindow(
+      moment,
+      settings.nightStartTime,
+      settings.nightEndTime
+    );
+
+  if (!nightActive) {
+    return {
+      percentage: basePercentage,
+      nightApplied: false,
+      basePercentage,
+    };
+  }
+
+  if (await isCreatorExcludedFromNightRate(creatorId)) {
+    return {
+      percentage: basePercentage,
+      nightApplied: false,
+      basePercentage,
+    };
+  }
+
+  return {
+    percentage: clampPercentage(
+      settings.nightEarningPercentage,
+      basePercentage
+    ),
+    nightApplied: true,
+    basePercentage,
   };
 };
 
@@ -251,6 +409,7 @@ export const getCreatorCallRateSettings = async () => {
   await ensureCreatorCallRateTable();
 
   const globalSettings = await getCallRateSettings();
+  const excludedIds = await listNightExcludedCreatorIds();
 
   const rows = await sequelize.query(
     `SELECT
@@ -299,6 +458,9 @@ export const getCreatorCallRateSettings = async () => {
       globalSettings.videoRatePerMinute,
       DEFAULT_SETTINGS.videoRatePerMinute
     );
+    const excludeNightRate = excludedIds.has(Number(row.id));
+    const nightRateApplies =
+      Boolean(globalSettings.nightRateActiveNow) && !excludeNightRate;
 
     return {
       id: row.id,
@@ -324,6 +486,11 @@ export const getCreatorCallRateSettings = async () => {
       customFemaleEarningPercentage: customPercentage,
       effectiveFemaleEarningPercentage: effectivePercentage,
       usesCustomPercentage: customPercentage !== null,
+      excludeNightRate,
+      nightRateApplies,
+      appliedFemaleEarningPercentage: nightRateApplies
+        ? globalSettings.nightEarningPercentage
+        : effectivePercentage,
       updatedAt: row.customUpdatedAt || null,
     };
   });
@@ -335,9 +502,26 @@ export const updateCreatorCallRateSettings = async (
     femaleEarningPercentage,
     voiceRatePerMinute,
     videoRatePerMinute,
+    excludeNightRate,
   } = {}
 ) => {
   await ensureCreatorCallRateTable();
+
+  if (excludeNightRate !== undefined) {
+    await setCreatorNightRateExclusion(creatorId, Boolean(excludeNightRate));
+  }
+
+  const hasRateUpdate =
+    femaleEarningPercentage !== undefined ||
+    voiceRatePerMinute !== undefined ||
+    videoRatePerMinute !== undefined;
+
+  if (!hasRateUpdate) {
+    return {
+      userId: Number(creatorId),
+      excludeNightRate: Boolean(excludeNightRate),
+    };
+  }
 
   const globalSettings = await getCallRateSettings();
   const existing = (await getCreatorCustomRateRow(creatorId)) || {};
@@ -387,6 +571,10 @@ export const updateCreatorCallRateSettings = async (
     femaleEarningPercentage: nextPercentage,
     voiceRatePerMinute: nextVoiceRate,
     videoRatePerMinute: nextVideoRate,
+    excludeNightRate:
+      excludeNightRate === undefined
+        ? await isCreatorExcludedFromNightRate(creatorId)
+        : Boolean(excludeNightRate),
   };
 };
 
@@ -399,6 +587,23 @@ export const updateCallRateSettings = async (settings) => {
   await ensureCallRateTable();
 
   const current = await getCallRateSettings();
+
+  const nightRateEnabled =
+    settings.nightRateEnabled === undefined
+      ? Boolean(current.nightRateEnabled)
+      : Boolean(settings.nightRateEnabled);
+  const nightStartTime = normalizeClockTime(
+    settings.nightStartTime ?? current.nightStartTime,
+    current.nightStartTime || DEFAULT_NIGHT_START
+  );
+  const nightEndTime = normalizeClockTime(
+    settings.nightEndTime ?? current.nightEndTime,
+    current.nightEndTime || DEFAULT_NIGHT_END
+  );
+
+  if (nightRateEnabled && nightStartTime === nightEndTime) {
+    throw new Error("Night start and end time must be different");
+  }
 
   const next = {
     voiceRatePerMinute: toPositiveNumber(
@@ -413,6 +618,13 @@ export const updateCallRateSettings = async (settings) => {
       settings.femaleEarningPercentage,
       current.femaleEarningPercentage
     ),
+    nightRateEnabled: nightRateEnabled ? 1 : 0,
+    nightEarningPercentage: clampPercentage(
+      settings.nightEarningPercentage ?? current.nightEarningPercentage,
+      current.nightEarningPercentage
+    ),
+    nightStartTime,
+    nightEndTime,
   };
 
   await sequelize.query(
@@ -420,6 +632,10 @@ export const updateCallRateSettings = async (settings) => {
      SET voiceRatePerMinute = :voiceRatePerMinute,
          videoRatePerMinute = :videoRatePerMinute,
          femaleEarningPercentage = :femaleEarningPercentage,
+         nightRateEnabled = :nightRateEnabled,
+         nightEarningPercentage = :nightEarningPercentage,
+         nightStartTime = :nightStartTime,
+         nightEndTime = :nightEndTime,
          updatedAt = NOW()
      WHERE id = 1`,
     { replacements: next }
@@ -428,7 +644,13 @@ export const updateCallRateSettings = async (settings) => {
   return getCallRateSettings();
 };
 
-export const calculateCallBilling = async ({ duration, type, callerId, receiverId }) => {
+export const calculateCallBilling = async ({
+  duration,
+  type,
+  callerId,
+  receiverId,
+  at,
+}) => {
   const settings = await getCallRateSettings();
   const creatorRates = await getEffectiveCreatorCallRates(receiverId, settings);
   const normalizedType = normalizeCallTypeForDb(type);
@@ -458,10 +680,12 @@ export const calculateCallBilling = async ({ duration, type, callerId, receiverI
   }
 
   // 1. Gross Revenue = Coins Spent * Effective Coin Value
-  const creatorPercentage = await getCreatorEarningPercentage(
+  const earningResolution = await resolveCreatorEarningPercentage(
     receiverId,
-    settings.femaleEarningPercentage
+    settings,
+    at || new Date()
   );
+  const creatorPercentage = earningResolution.percentage;
 
   const earnings = computeCreatorEarnings({
     maleCost,
@@ -475,6 +699,7 @@ export const calculateCallBilling = async ({ duration, type, callerId, receiverI
     type: normalizedType,
     ratePerMinute,
     femaleEarningPercentage: earnings.femaleEarningPercentage,
+    nightRateApplied: earningResolution.nightApplied,
     maleCost,
     coinValue,
     revenue: earnings.revenue,
@@ -501,10 +726,12 @@ export const getCreatorCallRateSummary = async (creatorId) => {
   const settings = await getCallRateSettings();
   const creatorRates = await getEffectiveCreatorCallRates(creatorId, settings);
 
-  const femaleEarningPercentage = await getCreatorEarningPercentage(
+  const earningResolution = await resolveCreatorEarningPercentage(
     creatorId,
-    settings.femaleEarningPercentage
+    settings,
+    new Date()
   );
+  const femaleEarningPercentage = earningResolution.percentage;
 
   const customRow = await getCreatorCustomRateRow(creatorId);
   const usesCustomPercentage =
@@ -533,6 +760,11 @@ export const getCreatorCallRateSummary = async (creatorId) => {
     usesCustomVideoRate: creatorRates.usesCustomVideoRate,
     globalFemaleEarningPercentage: settings.femaleEarningPercentage,
     femaleEarningPercentage,
+    baseFemaleEarningPercentage: earningResolution.basePercentage,
+    nightRateApplied: earningResolution.nightApplied,
+    nightEarningPercentage: settings.nightEarningPercentage,
+    nightStartTime: settings.nightStartTime,
+    nightEndTime: settings.nightEndTime,
     usesCustomPercentage,
     // Detailed Revenue & INR breakdown
     voiceCoinsPerMinute,

@@ -1235,7 +1235,11 @@ const settings =
 await updateCallRateSettings({
 voiceRatePerMinute:req.body.voiceRatePerMinute,
 videoRatePerMinute:req.body.videoRatePerMinute,
-femaleEarningPercentage:req.body.femaleEarningPercentage
+femaleEarningPercentage:req.body.femaleEarningPercentage,
+nightRateEnabled:req.body.nightRateEnabled,
+nightEarningPercentage:req.body.nightEarningPercentage,
+nightStartTime:req.body.nightStartTime,
+nightEndTime:req.body.nightEndTime
 });
 
 return res.json({
@@ -1245,10 +1249,13 @@ settings
 
 }catch(error){
 
+const message = error?.message || "Unable to update call rates";
+const status = /must be|between|different/.test(message) ? 400 : 500;
+
 return res
-.status(500)
+.status(status)
 .json({
-message:error.message
+message
 });
 
 }
@@ -1772,6 +1779,7 @@ creatorId,
 femaleEarningPercentage:req.body.femaleEarningPercentage,
 voiceRatePerMinute:req.body.voiceRatePerMinute,
 videoRatePerMinute:req.body.videoRatePerMinute,
+excludeNightRate:req.body.excludeNightRate,
 }
 );
 

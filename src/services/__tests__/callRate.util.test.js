@@ -5,6 +5,8 @@ import {
   clampPercentage,
   computeCreatorEarnings,
   computeMaleCallCost,
+  isWithinDailyTimeWindow,
+  normalizeClockTime,
   parseOptionalRate,
   resolveEffectiveRate,
 } from "../../utils/callRate.util.js";
@@ -178,4 +180,53 @@ test("custom percentage only still uses global voice/video rates", () => {
   assert.equal(billing.maleCost, 20);
   assert.equal(earnings.femaleEarn, 16);
   assert.equal(earnings.femaleEarningPercentage, 80);
+});
+
+test("normalizeClockTime keeps valid HH:mm and rejects bad values", () => {
+  assert.equal(normalizeClockTime("1:05"), "01:05");
+  assert.equal(normalizeClockTime("23:59"), "23:59");
+  assert.equal(normalizeClockTime("24:00", "07:00"), "07:00");
+  assert.equal(normalizeClockTime("night", "01:00"), "01:00");
+});
+
+test("night window 01:00–07:00 IST includes the start and excludes the end", () => {
+  assert.equal(
+    isWithinDailyTimeWindow(new Date("2026-01-15T19:30:00.000Z"), "01:00", "07:00"),
+    true
+  );
+  assert.equal(
+    isWithinDailyTimeWindow(new Date("2026-01-15T19:29:00.000Z"), "01:00", "07:00"),
+    false
+  );
+  assert.equal(
+    isWithinDailyTimeWindow(new Date("2026-01-16T01:29:00.000Z"), "01:00", "07:00"),
+    true
+  );
+  assert.equal(
+    isWithinDailyTimeWindow(new Date("2026-01-16T01:30:00.000Z"), "01:00", "07:00"),
+    false
+  );
+});
+
+test("night window can cross midnight", () => {
+  assert.equal(
+    isWithinDailyTimeWindow(new Date("2026-01-15T16:30:00.000Z"), "22:00", "06:00"),
+    true
+  );
+  assert.equal(
+    isWithinDailyTimeWindow(new Date("2026-01-15T20:00:00.000Z"), "22:00", "06:00"),
+    true
+  );
+  assert.equal(
+    isWithinDailyTimeWindow(new Date("2026-01-15T16:29:00.000Z"), "22:00", "06:00"),
+    false
+  );
+  assert.equal(
+    isWithinDailyTimeWindow(new Date("2026-01-16T00:30:00.000Z"), "22:00", "06:00"),
+    false
+  );
+  assert.equal(
+    isWithinDailyTimeWindow(new Date("2026-01-16T02:00:00.000Z"), "03:00", "03:00"),
+    false
+  );
 });

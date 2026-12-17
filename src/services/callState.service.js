@@ -333,7 +333,8 @@ await sequelize.transaction(async(transaction)=>{
   duration:recordedDuration,
   type:callType,
   receiverId:history.receiverId,
-  callerId:history.callerId
+  callerId:history.callerId,
+  at:history.acceptedAt || now
  });
 
  const collectedCoins =
@@ -499,7 +500,8 @@ const call of calls
  duration,
  type:call.type,
  receiverId:call.receiverId,
- callerId:call.callerId
+ callerId:call.callerId,
+ at:call.acceptedAt || call.createdAt || new Date()
  });
 
  if(
