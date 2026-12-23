@@ -1,9 +1,11 @@
 import { listFemaleDetails, updateFemaleDetails } from "../controllers/femaleDetailsAdmin.controller.js";
 import express from "express";
+import { getAdminCallGames } from "../services/callGameTracking.service.js";
 import {
   createAdminIncentiveHandler,
   deleteAdminIncentiveHandler,
   getDiamondSettingsHandler,
+  listAdminIncentiveClaimsHandler,
   listAdminIncentivesHandler,
   updateAdminIncentiveHandler,
   updateDiamondSettingsHandler,
@@ -1415,6 +1417,28 @@ router.get(
   getDailyPayout
 );
 
+// Call games tracking (Live + History, no mobile app changes required)
+router.get(
+  "/call-games",
+  requirePageAccess(["call-games", "calls", "live-calls", "daily-tasks"]),
+  async (req, res) => {
+    try {
+      const result = await getAdminCallGames({
+        status: req.query.status ? String(req.query.status) : "all",
+        game: req.query.game ? String(req.query.game) : "",
+        date: req.query.date ? String(req.query.date) : "",
+        search: req.query.search ? String(req.query.search) : "",
+        limit: req.query.limit ? Number(req.query.limit) : 200,
+      });
+      return res.json(result);
+    } catch (error) {
+      return res.status(500).json({
+        message: error?.message ?? "Unable to load call game sessions",
+      });
+    }
+  }
+);
+
 // Separate Female Incentives & Diamond Wallet module
 router.get(
   "/incentives",
@@ -1435,6 +1459,11 @@ router.delete(
   "/incentives/:id",
   requirePageAccess(["incentives", "daily-tasks"]),
   deleteAdminIncentiveHandler
+);
+router.get(
+  "/incentives/claims",
+  requirePageAccess(["incentive-claims", "incentives", "daily-tasks"]),
+  listAdminIncentiveClaimsHandler
 );
 router.get(
   "/incentives/diamond-settings",

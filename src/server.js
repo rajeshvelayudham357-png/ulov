@@ -1,4 +1,8 @@
 import http from "http";
+import {
+  markCallGameSessionEnded,
+  recordCallGameEvent,
+} from "./services/callGameTracking.service.js";
 
 import { Server } from "socket.io";
 
@@ -585,6 +589,22 @@ if(!toUserId){
 return;
 }
 
+const effectiveFromUserId =
+isSocketAuthenticated(socket)
+?
+String(getSocketActorId(socket))
+:
+String(data?.fromUserId || "");
+
+void recordCallGameEvent({
+  fromUserId: effectiveFromUserId,
+  toUserId,
+  callSessionId: data?.callSessionId ?? null,
+  payload: data?.payload ?? null,
+}).catch((err) => {
+  console.log("CALL GAME TRACK ERROR", err?.message);
+});
+
 const targetSocketId =
 onlineUsers.get(
 toUserId
@@ -596,12 +616,7 @@ targetSocketId
 ).emit(
 "call-game-event",
 {
-fromUserId:
-isSocketAuthenticated(socket)
-?
-String(getSocketActorId(socket))
-:
-String(data?.fromUserId || ""),
+fromUserId:effectiveFromUserId,
 toUserId,
 callSessionId:data?.callSessionId ?? null,
 payload:data?.payload ?? null
@@ -1503,6 +1518,12 @@ Math.max(
 0,
 Number(data?.duration ?? 0)
 );
+
+void markCallGameSessionEnded({
+  callerId,
+  receiverId,
+  callSessionId: data?.callHistoryId ?? data?.callId ?? null,
+}).catch(() => {});
 
 const connectedCall =
 await findActiveCallByPair(

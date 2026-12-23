@@ -776,3 +776,164 @@ export const convertFemaleDiamonds = async (userId, rawDiamonds) => {
     throw error;
   }
 };
+
+export const listFemaleIncentiveClaims = async ({
+  date,
+  incentiveId,
+  cadence = "all",
+  metric = "",
+  search = "",
+  limit = 500,
+} = {}) => {
+  await ensureIncentiveTables();
+
+  const normalizedCadence = String(cadence || "all").trim().toLowerCase();
+  const normalizedMetric = String(metric || "").trim().toLowerCase();
+  const claimDate = date ? String(date).trim() : "";
+  const whereParts = ["1 = 1"];
+  const replacements = {
+    limit: Math.min(Math.max(Number(limit) || 500, 1), 1000),
+  };
+
+  if (normalizedCadence === "daily") {
+    whereParts.push("c.claimKey <> 'lifetime'");
+    if (claimDate) {
+      whereParts.push("c.claimKey = :claimKey");
+      replacements.claimKey = claimDate;
+    }
+  } else if (normalizedCadence === "lifetime") {
+    whereParts.push("c.claimKey = 'lifetime'");
+  } else if (claimDate) {
+    whereParts.push("c.claimKey = :claimKey");
+    replacements.claimKey = claimDate;
+  }
+
+  if (incentiveId) {
+    whereParts.push("c.incentiveId = :incentiveId");
+    replacements.incentiveId = String(incentiveId).trim();
+  }
+
+  if (normalizedMetric) {
+    whereParts.push("i.metric = :metric");
+    replacements.metric = normalizedMetric;
+  }
+
+  const [settings, incentives, rows] = await Promise.all([
+    getDiamondSettings(),
+    listAdminIncentives({ includeInactive: true }),
+    sequelize.query(
+      `SELECT
+        c.id,
+        c.userId,
+        c.incentiveId,
+        c.claimKey,
+        c.rewardDiamonds,
+        c.createdAt,
+        u.name,
+        u.nickname,
+        u.username,
+        u.phone,
+        u.publicUserId,
+        i.title AS incentiveTitle,
+        i.cadence AS incentiveCadence,
+        i.metric AS incentiveMetric,
+        i.targetValue AS incentiveTarget
+      FROM female_incentive_claims c
+      JOIN users u ON u.id = c.userId
+      LEFT JOIN female_incentives i ON i.id = c.incentiveId
+      WHERE ${whereParts.join(" AND ")}
+      ORDER BY c.createdAt DESC
+      LIMIT :limit`,
+      {
+        replacements,
+        type: QueryTypes.SELECT,
+      }
+    ),
+  ]);
+
+  const getDisplayName = (row) =>
+    row.nickname ||
+    (row.name && row.name !== "New User" ? row.name : null) ||
+    row.username ||
+    row.publicUserId ||
+    row.phone ||
+    `User ${row.userId}`;
+
+  let mapped = rows.map((row) => {
+    const rewardDiamonds = Math.max(0, Number(row.rewardDiamonds) || 0);
+    const approxInr = Number(
+      (rewardDiamonds * Number(settings.inrPerDiamond || 0)).toFixed(2)
+    );
+    return {
+      id: Number(row.id),
+      userId: Number(row.userId),
+      displayName: getDisplayName(row),
+      phone: row.phone || "",
+      publicUserId: row.publicUserId || "",
+      incentiveId: row.incentiveId,
+      incentiveTitle: row.incentiveTitle || row.incentiveId,
+      cadence:
+        row.incentiveCadence ||
+        (row.claimKey === "lifetime" ? "lifetime" : "daily"),
+      metric: row.incentiveMetric || "",
+      targetValue: Number(row.incentiveTarget) || 0,
+      claimKey: row.claimKey,
+      rewardDiamonds,
+      approxInr,
+      createdAt: row.createdAt,
+    };
+  });
+
+  const query = String(search || "").trim().toLowerCase();
+  if (query) {
+    const compact = query.replace(/[^a-z0-9]/g, "");
+    mapped = mapped.filter((row) => {
+      const values = [
+        row.displayName,
+        row.phone,
+        row.publicUserId,
+        row.incentiveId,
+        row.incentiveTitle,
+        row.metric,
+        String(row.userId),
+      ]
+        .filter(Boolean)
+        .map((v) => String(v).toLowerCase());
+
+      return values.some((val) => {
+        const compactVal = val.replace(/[^a-z0-9]/g, "");
+        return val.includes(query) || (compact && compactVal.includes(compact));
+      });
+    });
+  }
+
+  const uniqueUsers = new Set(mapped.map((row) => row.userId)).size;
+  const totalRewardDiamonds = mapped.reduce(
+    (sum, row) => sum + Number(row.rewardDiamonds || 0),
+    0
+  );
+  const approxInrTotal = Number(
+    (totalRewardDiamonds * Number(settings.inrPerDiamond || 0)).toFixed(2)
+  );
+
+  return {
+    summary: {
+      totalClaims: mapped.length,
+      uniqueUsers,
+      totalRewardDiamonds,
+      approxInrTotal,
+      inrPerDiamond: Number(settings.inrPerDiamond || 0),
+      cadence: normalizedCadence,
+      claimDate: normalizedCadence === "lifetime" ? "lifetime" : claimDate || "all",
+      incentiveId: incentiveId || null,
+      metric: normalizedMetric || null,
+    },
+    incentives: incentives.map((item) => ({
+      id: item.id,
+      title: item.title,
+      cadence: item.cadence,
+      metric: item.metric,
+    })),
+    rows: mapped,
+  };
+};

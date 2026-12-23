@@ -7,6 +7,7 @@ import {
   getFemaleDiamondWallet,
   getFemaleIncentiveOverview,
   listAdminIncentives,
+  listFemaleIncentiveClaims,
   updateAdminIncentive,
   updateDiamondSettings,
 } from "../services/femaleIncentive.service.js";
@@ -146,5 +147,25 @@ export const updateDiamondSettingsHandler = async (req, res) => {
   } catch (error) {
     const message = error?.message ?? "Unable to update diamond settings";
     return res.status(message.includes("must be") ? 400 : 500).json({ message });
+  }
+};
+
+export const listAdminIncentiveClaimsHandler = async (req, res) => {
+  try {
+    const result = await listFemaleIncentiveClaims({
+      date: req.query.date ? String(req.query.date) : undefined,
+      incentiveId: req.query.incentiveId
+        ? String(req.query.incentiveId)
+        : undefined,
+      cadence: req.query.cadence ? String(req.query.cadence) : "all",
+      metric: req.query.metric ? String(req.query.metric) : "",
+      search: req.query.search ? String(req.query.search) : "",
+      limit: req.query.limit ? Number(req.query.limit) : 500,
+    });
+    return res.json(result);
+  } catch (error) {
+    return res.status(500).json({
+      message: error?.message ?? "Unable to load claimed incentives",
+    });
   }
 };
