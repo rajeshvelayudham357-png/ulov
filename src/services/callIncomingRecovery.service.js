@@ -74,9 +74,10 @@ export const buildPendingIncomingCallPayload = async (call, receiverId) => {
     normalizedReceiverId
   );
 
-  const dbType = String(row.type || "video").toLowerCase();
-  const callType = dbType === "voice" ? "voice" : "video";
-  const typeParam = callType === "voice" ? "audio" : callType;
+  const dbType = String(row.type || "video").trim().toLowerCase();
+  const isVoiceCall = dbType === "voice" || dbType === "audio";
+  const callType = isVoiceCall ? "voice" : "video";
+  const typeParam = isVoiceCall ? "audio" : "video";
 
   return {
     active: true,

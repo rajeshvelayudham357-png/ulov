@@ -578,7 +578,7 @@ ensureUserSchema;
       50,
       Math.max(
       1,
-      parseInt(req.query.limit,10) || 10
+      parseInt(req.query.limit,10) || 50
       )
       );
 
