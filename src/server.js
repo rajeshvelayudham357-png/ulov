@@ -567,6 +567,51 @@ data
 });
 
 
+// =====================
+// CALL GAME RELAY (AUDIO + VIDEO)
+// =====================
+
+
+socket.on(
+"call-game-event",
+(data)=>{
+
+const toUserId =
+String(
+data?.toUserId || ""
+);
+
+if(!toUserId){
+return;
+}
+
+const targetSocketId =
+onlineUsers.get(
+toUserId
+);
+
+if(targetSocketId){
+io.to(
+targetSocketId
+).emit(
+"call-game-event",
+{
+fromUserId:
+isSocketAuthenticated(socket)
+?
+String(getSocketActorId(socket))
+:
+String(data?.fromUserId || ""),
+toUserId,
+callSessionId:data?.callSessionId ?? null,
+payload:data?.payload ?? null
+}
+);
+}
+
+});
+
+
 
 
 // =====================

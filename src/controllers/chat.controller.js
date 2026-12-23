@@ -28,6 +28,9 @@ getBlockedPeerIds
 import { GROWTH_EVENT_NAMES } from "../constants/growthEventDefinitions.js";
 import { trackGrowthEventAsync } from "../services/growthEvents.service.js";
 
+const FEMALE_TYPED_LIMIT_PER_HOUR = 2;
+const FEMALE_TYPED_WINDOW_MS = 60 * 60 * 1000;
+
 const twoDaysAgo =
 ()=>
 new Date(
@@ -248,7 +251,6 @@ const senderIsFemale =
 String(sender.gender || "").toLowerCase() === "female";
 
 const useTypedMessage =
-!senderIsFemale &&
 typedText.length > 0 &&
 !messageKey;
 
@@ -282,6 +284,44 @@ message:"Chat is only available with favourite users"
 });
 }
 
+let femaleTypedRemaining = null;
+
+if(senderIsFemale && useTypedMessage){
+const windowStart = new Date(Date.now() - FEMALE_TYPED_WINDOW_MS);
+const recentTyped = await ChatMessage.findAll({
+where:{
+senderId:Number(senderId),
+receiverId:Number(receiverId),
+messageKey:"custom",
+createdAt:{
+[Op.gte]:windowStart
+}
+},
+attributes:["createdAt"],
+order:[["createdAt","ASC"]],
+raw:true
+});
+
+if(recentTyped.length >= FEMALE_TYPED_LIMIT_PER_HOUR){
+const oldestMs = new Date(recentTyped[0].createdAt).getTime();
+const retryMs = Math.max(0, oldestMs + FEMALE_TYPED_WINDOW_MS - Date.now());
+const retryAfterMinutes = Math.max(1, Math.ceil(retryMs / 60000));
+
+return res.status(429).json({
+code:"FEMALE_TYPED_LIMIT_REACHED",
+message:`You can send only ${FEMALE_TYPED_LIMIT_PER_HOUR} typed messages per hour to this user. Try again in ${retryAfterMinutes} min.`,
+limit:FEMALE_TYPED_LIMIT_PER_HOUR,
+remaining:0,
+retryAfterMinutes
+});
+}
+
+femaleTypedRemaining = Math.max(
+0,
+FEMALE_TYPED_LIMIT_PER_HOUR - (recentTyped.length + 1)
+);
+}
+
 const storedKey =
 useTypedMessage ? "custom" : messageKey;
 
@@ -304,7 +344,7 @@ read:false
 let message;
 let walletBalance = null;
 
-if(useTypedMessage){
+if(useTypedMessage && !senderIsFemale){
 const receiver =
 await User.findByPk(
 receiverId,
@@ -412,10 +452,16 @@ trackGrowthEventAsync({
 return res.status(201).json({
 success:true,
 message:payload,
-coinsCharged:useTypedMessage ? CHAT_TYPED_MESSAGE_COST : 0,
+coinsCharged:useTypedMessage && !senderIsFemale ? CHAT_TYPED_MESSAGE_COST : 0,
 masked:Boolean(filtered?.masked),
 maskReasons:filtered?.reasons ?? [],
-...(walletBalance !== null ? { wallet:{ balance:walletBalance } } : {})
+...(walletBalance !== null ? { wallet:{ balance:walletBalance } } : {}),
+...(femaleTypedRemaining !== null
+? {
+femaleTypedRemaining,
+femaleTypedLimit:FEMALE_TYPED_LIMIT_PER_HOUR
+}
+: {})
 });
 
 }catch(error){

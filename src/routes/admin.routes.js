@@ -1,5 +1,13 @@
 import { listFemaleDetails, updateFemaleDetails } from "../controllers/femaleDetailsAdmin.controller.js";
 import express from "express";
+import {
+  createAdminIncentiveHandler,
+  deleteAdminIncentiveHandler,
+  getDiamondSettingsHandler,
+  listAdminIncentivesHandler,
+  updateAdminIncentiveHandler,
+  updateDiamondSettingsHandler,
+} from "../controllers/femaleIncentive.controller.js";
 
 
 import {
@@ -1405,6 +1413,38 @@ router.get(
   "/payouts/daily",
   requirePageAccess("daily-payouts"),
   getDailyPayout
+);
+
+// Separate Female Incentives & Diamond Wallet module
+router.get(
+  "/incentives",
+  requirePageAccess(["incentives", "daily-tasks"]),
+  listAdminIncentivesHandler
+);
+router.post(
+  "/incentives",
+  requirePageAccess(["incentives", "daily-tasks"]),
+  createAdminIncentiveHandler
+);
+router.patch(
+  "/incentives/:id",
+  requirePageAccess(["incentives", "daily-tasks"]),
+  updateAdminIncentiveHandler
+);
+router.delete(
+  "/incentives/:id",
+  requirePageAccess(["incentives", "daily-tasks"]),
+  deleteAdminIncentiveHandler
+);
+router.get(
+  "/incentives/diamond-settings",
+  requirePageAccess(["incentives", "daily-tasks"]),
+  getDiamondSettingsHandler
+);
+router.put(
+  "/incentives/diamond-settings",
+  requirePageAccess(["incentives", "daily-tasks"]),
+  updateDiamondSettingsHandler
 );
 
 // Read-only: recorded call cost vs collected coins vs creator earnings.

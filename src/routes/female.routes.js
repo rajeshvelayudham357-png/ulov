@@ -14,6 +14,13 @@ pingFemaleTaskActivity
 } from "../controllers/femaleTask.controller.js";
 
 import {
+  claimFemaleIncentiveHandler,
+  convertFemaleDiamondsHandler,
+  getFemaleDiamondWalletHandler,
+  getFemaleIncentivesHandler,
+} from "../controllers/femaleIncentive.controller.js";
+
+import {
 endFemaleOnlineSession,
 getFemaleOnlineTime,
 pingFemaleOnlineTime,
@@ -80,6 +87,27 @@ claimFemaleTask
 router.post(
 "/tasks/:userId/ping",
 pingFemaleTaskActivity
+);
+
+// Separate Incentives & Diamond Wallet routes
+router.get(
+  "/incentives/:userId",
+  getFemaleIncentivesHandler
+);
+
+router.post(
+  "/incentives/:userId/claim",
+  claimFemaleIncentiveHandler
+);
+
+router.get(
+  "/incentives/:userId/diamond-wallet",
+  getFemaleDiamondWalletHandler
+);
+
+router.post(
+  "/incentives/:userId/convert-diamonds",
+  convertFemaleDiamondsHandler
 );
 
 router.get(
