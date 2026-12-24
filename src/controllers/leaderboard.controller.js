@@ -60,34 +60,65 @@ gender:{
 }
 };
 
-const getPeriodRange =
-(type = "today")=>{
+const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000; // Asia/Kolkata (UTC+05:30, no DST)
+const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 
-const start =
-new Date();
+/**
+ * Returns the active weekly leaderboard cycle in IST:
+ * Friday 11:30 PM IST (23:30:00.000) -> next Friday 11:30 PM IST.
+ */
+export const getFridayWeeklyRange = (now = new Date()) => {
+  const istNow = new Date(now.getTime() + IST_OFFSET_MS);
+  const istYear = istNow.getUTCFullYear();
+  const istMonth = istNow.getUTCMonth();
+  const istDate = istNow.getUTCDate();
+  const istDay = istNow.getUTCDay(); // 0=Sun ... 5=Fri ... 6=Sat
 
-const end =
-new Date();
+  let daysSinceFriday = (istDay - 5 + 7) % 7;
+  let startIstMs = Date.UTC(
+    istYear,
+    istMonth,
+    istDate - daysSinceFriday,
+    23,
+    30,
+    0,
+    0
+  );
 
-if(type === "today"){
-start.setHours(0, 0, 0, 0);
-return { start, end };
-}
+  // On Friday before 23:30 IST, keep the cycle that started last Friday 23:30 IST
+  if (istNow.getTime() < startIstMs) {
+    startIstMs -= WEEK_MS;
+  }
 
-if(type === "yesterday"){
-start.setDate(start.getDate() - 1);
-start.setHours(0, 0, 0, 0);
+  const start = new Date(startIstMs - IST_OFFSET_MS);
+  const cycleEnd = new Date(start.getTime() + WEEK_MS);
+  const end = now.getTime() < cycleEnd.getTime() ? now : cycleEnd;
 
-end.setDate(end.getDate() - 1);
-end.setHours(23, 59, 59, 999);
+  return { start, end, cycleEnd };
+};
 
-return { start, end };
-}
+const getPeriodRange = (type = "today") => {
+  const now = new Date();
+  const start = new Date(now);
+  const end = new Date(now);
 
-start.setDate(start.getDate() - 7);
-start.setHours(0, 0, 0, 0);
+  if (type === "today") {
+    start.setHours(0, 0, 0, 0);
+    return { start, end, cycleEnd: end };
+  }
 
-return { start, end };
+  if (type === "yesterday") {
+    start.setDate(start.getDate() - 1);
+    start.setHours(0, 0, 0, 0);
+
+    end.setDate(end.getDate() - 1);
+    end.setHours(23, 59, 59, 999);
+
+    return { start, end, cycleEnd: end };
+  }
+
+  // weekly: Friday 11:30 PM IST -> next Friday 11:30 PM IST
+  return getFridayWeeklyRange(now);
 };
 
 const buildLeaderboardEntry =
@@ -172,8 +203,15 @@ type = "today",
 gender = ""
 } = req.query;
 
-const { start, end } =
+const { start, end, cycleEnd } =
 getPeriodRange(String(type));
+
+const periodMeta = {
+  type: String(type),
+  start: start.toISOString(),
+  end: cycleEnd.toISOString(),
+  timezone: "Asia/Kolkata",
+};
 
 const genderFilter =
 String(gender).toLowerCase();
@@ -439,7 +477,8 @@ onlineExtraEntries.length === 0
 ){
 return res.json({
 leaderboard:[],
-topLimit
+topLimit,
+period: periodMeta
 });
 }
 
@@ -449,7 +488,8 @@ leaderboard: await withCreatorLevels([
 ...onlineExtraEntries
 ]),
 topLimit,
-rewards: rewardSettings
+rewards: rewardSettings,
+period: periodMeta
 });
 
 }catch(error){
