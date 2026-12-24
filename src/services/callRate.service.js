@@ -56,6 +56,11 @@ const ensureCallRateTable = async () => {
     ["nightEarningPercentage", "FLOAT NOT NULL DEFAULT 50"],
     ["nightStartTime", "VARCHAR(5) NOT NULL DEFAULT '01:00'"],
     ["nightEndTime", "VARCHAR(5) NOT NULL DEFAULT '07:00'"],
+    ["newCreatorRatesEnabled", "TINYINT NOT NULL DEFAULT 0"],
+    ["newCreatorCutoffDate", "VARCHAR(10) NOT NULL DEFAULT '2026-12-23'"],
+    ["newCreatorVoiceRatePerMinute", "FLOAT NULL"],
+    ["newCreatorVideoRatePerMinute", "FLOAT NULL"],
+    ["newCreatorEarningPercentage", "FLOAT NULL"],
   ]) {
     try {
       await sequelize.query(
@@ -68,6 +73,48 @@ const ensureCallRateTable = async () => {
 
   tableReady = true;
 };
+
+const DEFAULT_NEW_CREATOR_CUTOFF_DATE = "2026-12-23";
+
+const normalizeCutoffDate = (value, fallback = DEFAULT_NEW_CREATOR_CUTOFF_DATE) => {
+  const str = String(value || "").trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(str)) {
+    return str;
+  }
+  return fallback;
+};
+
+const isRegisteredAfterCutoff = (createdAt, settings) => {
+  if (!settings?.newCreatorRatesEnabled || !createdAt) {
+    return false;
+  }
+  const cutoffDate = normalizeCutoffDate(settings.newCreatorCutoffDate);
+  const cutoffEndMs = new Date(`${cutoffDate}T23:59:59.999+05:30`).getTime();
+  const createdMs = new Date(createdAt).getTime();
+  if (!Number.isFinite(cutoffEndMs) || !Number.isFinite(createdMs)) {
+    return false;
+  }
+  return createdMs > cutoffEndMs;
+};
+
+const mapNewCreatorCohortSettings = (row = {}) => ({
+  newCreatorRatesEnabled: Number(row.newCreatorRatesEnabled) === 1,
+  newCreatorCutoffDate: normalizeCutoffDate(
+    row.newCreatorCutoffDate,
+    DEFAULT_NEW_CREATOR_CUTOFF_DATE
+  ),
+  newCreatorVoiceRatePerMinute: parseOptionalRate(row.newCreatorVoiceRatePerMinute),
+  newCreatorVideoRatePerMinute: parseOptionalRate(row.newCreatorVideoRatePerMinute),
+  newCreatorEarningPercentage:
+    row.newCreatorEarningPercentage === null ||
+    row.newCreatorEarningPercentage === undefined ||
+    row.newCreatorEarningPercentage === ""
+      ? null
+      : clampPercentage(
+          row.newCreatorEarningPercentage,
+          DEFAULT_SETTINGS.femaleEarningPercentage
+        ),
+});
 
 const ensureNightExclusionTable = async () => {
   if (nightExclusionReady) return;
@@ -168,9 +215,13 @@ export const getCreatorCallRatesMap = async (creatorIds = []) => {
   const globalSettings = await getCallRateSettings();
 
   const rows = await sequelize.query(
-    `SELECT userId, voiceRatePerMinute, videoRatePerMinute
-     FROM creator_call_rate_settings
-     WHERE userId IN (${ids.map(() => "?").join(",")})`,
+    `SELECT u.id AS userId,
+            u.createdAt AS registeredAt,
+            c.voiceRatePerMinute,
+            c.videoRatePerMinute
+     FROM users u
+     LEFT JOIN creator_call_rate_settings c ON c.userId = u.id
+     WHERE u.id IN (${ids.map(() => "?").join(",")})`,
     {
       replacements: ids,
       type: QueryTypes.SELECT,
@@ -185,20 +236,33 @@ export const getCreatorCallRatesMap = async (creatorIds = []) => {
 
   for (const id of ids) {
     const row = rowByUserId.get(id);
+    const inNewCohort = isRegisteredAfterCutoff(
+      row?.registeredAt,
+      globalSettings
+    );
+    const baseVoice =
+      inNewCohort && globalSettings.newCreatorVoiceRatePerMinute !== null
+        ? globalSettings.newCreatorVoiceRatePerMinute
+        : globalSettings.voiceRatePerMinute;
+    const baseVideo =
+      inNewCohort && globalSettings.newCreatorVideoRatePerMinute !== null
+        ? globalSettings.newCreatorVideoRatePerMinute
+        : globalSettings.videoRatePerMinute;
 
     map.set(id, {
       voiceRatePerMinute: resolveEffectiveRate(
         row?.voiceRatePerMinute,
-        globalSettings.voiceRatePerMinute,
+        baseVoice,
         DEFAULT_SETTINGS.voiceRatePerMinute
       ),
       videoRatePerMinute: resolveEffectiveRate(
         row?.videoRatePerMinute,
-        globalSettings.videoRatePerMinute,
+        baseVideo,
         DEFAULT_SETTINGS.videoRatePerMinute
       ),
       usesCustomVoiceRate: parseOptionalRate(row?.voiceRatePerMinute) !== null,
       usesCustomVideoRate: parseOptionalRate(row?.videoRatePerMinute) !== null,
+      isNewCreatorCohort: inNewCohort,
     });
   }
 
@@ -243,24 +307,44 @@ export const getEffectiveCreatorCallRates = async (creatorId, globalSettings = n
   const settings = globalSettings || (await getCallRateSettings());
   const customRow = await getCreatorCustomRateRow(creatorId);
 
+  let registeredAt = null;
+  if (creatorId && settings.newCreatorRatesEnabled) {
+    const userRows = await sequelize.query(
+      `SELECT createdAt FROM users WHERE id = :creatorId LIMIT 1`,
+      { replacements: { creatorId }, type: QueryTypes.SELECT }
+    );
+    registeredAt = userRows[0]?.createdAt ?? null;
+  }
+
+  const inNewCohort = isRegisteredAfterCutoff(registeredAt, settings);
+  const baseVoice =
+    inNewCohort && settings.newCreatorVoiceRatePerMinute !== null
+      ? settings.newCreatorVoiceRatePerMinute
+      : settings.voiceRatePerMinute;
+  const baseVideo =
+    inNewCohort && settings.newCreatorVideoRatePerMinute !== null
+      ? settings.newCreatorVideoRatePerMinute
+      : settings.videoRatePerMinute;
+
   const customVoice = parseOptionalRate(customRow?.voiceRatePerMinute);
   const customVideo = parseOptionalRate(customRow?.videoRatePerMinute);
 
   return {
     voiceRatePerMinute: resolveEffectiveRate(
       customVoice,
-      settings.voiceRatePerMinute,
+      baseVoice,
       DEFAULT_SETTINGS.voiceRatePerMinute
     ),
     videoRatePerMinute: resolveEffectiveRate(
       customVideo,
-      settings.videoRatePerMinute,
+      baseVideo,
       DEFAULT_SETTINGS.videoRatePerMinute
     ),
     usesCustomVoiceRate: customVoice !== null,
     usesCustomVideoRate: customVideo !== null,
     customVoiceRatePerMinute: customVoice,
     customVideoRatePerMinute: customVideo,
+    isNewCreatorCohort: inNewCohort,
   };
 };
 
@@ -274,6 +358,7 @@ export const getCallRateSettings = async () => {
 
   const row = rows[0] || DEFAULT_SETTINGS;
   const night = mapNightSettings(row);
+  const newCreatorCohort = mapNewCreatorCohortSettings(row);
 
   return {
     voiceRatePerMinute:
@@ -283,6 +368,7 @@ export const getCallRateSettings = async () => {
     femaleEarningPercentage:
       Number(row.femaleEarningPercentage) || DEFAULT_SETTINGS.femaleEarningPercentage,
     ...night,
+    ...newCreatorCohort,
     updatedAt: row.updatedAt || null,
   };
 };
@@ -400,9 +486,28 @@ export const getCreatorEarningPercentage = async (creatorId, fallbackPercentage)
     }
   );
 
-  if (!rows[0]) return fallbackPercentage;
+  if (rows[0]) {
+    return clampPercentage(rows[0].femaleEarningPercentage, fallbackPercentage);
+  }
 
-  return clampPercentage(rows[0].femaleEarningPercentage, fallbackPercentage);
+  const settings = await getCallRateSettings();
+  if (
+    settings.newCreatorRatesEnabled &&
+    settings.newCreatorEarningPercentage !== null
+  ) {
+    const userRows = await sequelize.query(
+      "SELECT createdAt FROM users WHERE id = :creatorId LIMIT 1",
+      { replacements: { creatorId }, type: QueryTypes.SELECT }
+    );
+    if (isRegisteredAfterCutoff(userRows[0]?.createdAt, settings)) {
+      return clampPercentage(
+        settings.newCreatorEarningPercentage,
+        fallbackPercentage
+      );
+    }
+  }
+
+  return fallbackPercentage;
 };
 
 export const getCreatorCallRateSettings = async () => {
@@ -421,6 +526,7 @@ export const getCreatorCallRateSettings = async () => {
       users.phone,
       users.avatar,
       users.online,
+      users.createdAt AS registeredAt,
       creator_call_rate_settings.femaleEarningPercentage AS customFemaleEarningPercentage,
       creator_call_rate_settings.voiceRatePerMinute AS customVoiceRatePerMinute,
       creator_call_rate_settings.videoRatePerMinute AS customVideoRatePerMinute,
@@ -434,6 +540,23 @@ export const getCreatorCallRateSettings = async () => {
   );
 
   return rows.map((row) => {
+    const inNewCohort = isRegisteredAfterCutoff(
+      row.registeredAt,
+      globalSettings
+    );
+    const basePercentage =
+      inNewCohort && globalSettings.newCreatorEarningPercentage !== null
+        ? globalSettings.newCreatorEarningPercentage
+        : globalSettings.femaleEarningPercentage;
+    const baseVoiceRate =
+      inNewCohort && globalSettings.newCreatorVoiceRatePerMinute !== null
+        ? globalSettings.newCreatorVoiceRatePerMinute
+        : globalSettings.voiceRatePerMinute;
+    const baseVideoRate =
+      inNewCohort && globalSettings.newCreatorVideoRatePerMinute !== null
+        ? globalSettings.newCreatorVideoRatePerMinute
+        : globalSettings.videoRatePerMinute;
+
     const customPercentage =
       row.customFemaleEarningPercentage === null ||
       row.customFemaleEarningPercentage === undefined
@@ -442,20 +565,20 @@ export const getCreatorCallRateSettings = async () => {
 
     const effectivePercentage =
       customPercentage === null
-        ? globalSettings.femaleEarningPercentage
-        : clampPercentage(customPercentage, globalSettings.femaleEarningPercentage);
+        ? basePercentage
+        : clampPercentage(customPercentage, basePercentage);
 
     const customVoiceRate = parseOptionalRate(row.customVoiceRatePerMinute);
     const customVideoRate = parseOptionalRate(row.customVideoRatePerMinute);
 
     const effectiveVoiceRate = resolveEffectiveRate(
       customVoiceRate,
-      globalSettings.voiceRatePerMinute,
+      baseVoiceRate,
       DEFAULT_SETTINGS.voiceRatePerMinute
     );
     const effectiveVideoRate = resolveEffectiveRate(
       customVideoRate,
-      globalSettings.videoRatePerMinute,
+      baseVideoRate,
       DEFAULT_SETTINGS.videoRatePerMinute
     );
     const excludeNightRate = excludedIds.has(Number(row.id));
@@ -474,15 +597,17 @@ export const getCreatorCallRateSettings = async () => {
       phone: row.phone,
       avatar: row.avatar,
       online: Boolean(row.online),
-      globalVoiceRatePerMinute: globalSettings.voiceRatePerMinute,
-      globalVideoRatePerMinute: globalSettings.videoRatePerMinute,
+      registeredAt: row.registeredAt || null,
+      isNewCreatorCohort: inNewCohort,
+      globalVoiceRatePerMinute: baseVoiceRate,
+      globalVideoRatePerMinute: baseVideoRate,
       voiceRatePerMinute: effectiveVoiceRate,
       videoRatePerMinute: effectiveVideoRate,
       customVoiceRatePerMinute: customVoiceRate,
       customVideoRatePerMinute: customVideoRate,
       usesCustomVoiceRate: customVoiceRate !== null,
       usesCustomVideoRate: customVideoRate !== null,
-      globalFemaleEarningPercentage: globalSettings.femaleEarningPercentage,
+      globalFemaleEarningPercentage: basePercentage,
       customFemaleEarningPercentage: customPercentage,
       effectiveFemaleEarningPercentage: effectivePercentage,
       usesCustomPercentage: customPercentage !== null,
@@ -605,6 +730,39 @@ export const updateCallRateSettings = async (settings) => {
     throw new Error("Night start and end time must be different");
   }
 
+  const newCreatorRatesEnabled =
+    settings.newCreatorRatesEnabled !== undefined
+      ? Boolean(settings.newCreatorRatesEnabled)
+      : current.newCreatorRatesEnabled;
+  const newCreatorCutoffDate = normalizeCutoffDate(
+    settings.newCreatorCutoffDate ?? current.newCreatorCutoffDate,
+    current.newCreatorCutoffDate || DEFAULT_NEW_CREATOR_CUTOFF_DATE
+  );
+  const newCreatorVoiceRatePerMinute =
+    settings.newCreatorVoiceRatePerMinute !== undefined
+      ? settings.newCreatorVoiceRatePerMinute === null ||
+        settings.newCreatorVoiceRatePerMinute === ""
+        ? null
+        : parseOptionalRate(settings.newCreatorVoiceRatePerMinute)
+      : current.newCreatorVoiceRatePerMinute;
+  const newCreatorVideoRatePerMinute =
+    settings.newCreatorVideoRatePerMinute !== undefined
+      ? settings.newCreatorVideoRatePerMinute === null ||
+        settings.newCreatorVideoRatePerMinute === ""
+        ? null
+        : parseOptionalRate(settings.newCreatorVideoRatePerMinute)
+      : current.newCreatorVideoRatePerMinute;
+  const newCreatorEarningPercentage =
+    settings.newCreatorEarningPercentage !== undefined
+      ? settings.newCreatorEarningPercentage === null ||
+        settings.newCreatorEarningPercentage === ""
+        ? null
+        : clampPercentage(
+            settings.newCreatorEarningPercentage,
+            current.femaleEarningPercentage
+          )
+      : current.newCreatorEarningPercentage;
+
   const next = {
     voiceRatePerMinute: toPositiveNumber(
       settings.voiceRatePerMinute,
@@ -625,6 +783,11 @@ export const updateCallRateSettings = async (settings) => {
     ),
     nightStartTime,
     nightEndTime,
+    newCreatorRatesEnabled: newCreatorRatesEnabled ? 1 : 0,
+    newCreatorCutoffDate,
+    newCreatorVoiceRatePerMinute,
+    newCreatorVideoRatePerMinute,
+    newCreatorEarningPercentage,
   };
 
   await sequelize.query(
@@ -636,6 +799,11 @@ export const updateCallRateSettings = async (settings) => {
          nightEarningPercentage = :nightEarningPercentage,
          nightStartTime = :nightStartTime,
          nightEndTime = :nightEndTime,
+         newCreatorRatesEnabled = :newCreatorRatesEnabled,
+         newCreatorCutoffDate = :newCreatorCutoffDate,
+         newCreatorVoiceRatePerMinute = :newCreatorVoiceRatePerMinute,
+         newCreatorVideoRatePerMinute = :newCreatorVideoRatePerMinute,
+         newCreatorEarningPercentage = :newCreatorEarningPercentage,
          updatedAt = NOW()
      WHERE id = 1`,
     { replacements: next }

@@ -9,6 +9,7 @@ import {
     col,
     literal
 } from "sequelize";
+import { getLeaderboardRewards } from "../services/leaderboardRewards.service.js";
 
 import {
     getAppSettings
@@ -90,7 +91,7 @@ return { start, end };
 };
 
 const buildLeaderboardEntry =
-(entry,index)=>({
+(entry,index,rewards = { rank1:500, rank2:300, rank3:100 })=>({
 rank:
 entry.rank === null || entry.rank === undefined
 ?
@@ -104,17 +105,17 @@ reward:
 !entry.isOnlineExtra &&
 index === 0
 ?
-500
+Number(rewards.rank1) || 0
 :
 !entry.isOnlineExtra &&
 index === 1
 ?
-300
+Number(rewards.rank2) || 0
 :
 !entry.isOnlineExtra &&
 index === 2
 ?
-100
+Number(rewards.rank3) || 0
 :
 0,
 trend:Math.floor(Math.random() * 10),
@@ -282,6 +283,8 @@ aggregates.filter(
 creatorMap.has(Number(item.userId))
 );
 
+const rewardSettings = await getLeaderboardRewards();
+
 const topRanked =
 rankedAggregates
 .slice(0, topLimit)
@@ -295,7 +298,8 @@ totalCalls:item.totalCalls,
 creator:creatorMap.get(Number(item.userId)) ?? null,
 isOnlineExtra:false
 },
-index
+index,
+rewardSettings
 )
 );
 
@@ -419,7 +423,8 @@ creator:serializeLeaderboardCreator(creator, femaleStoreEnabled),
 isOnlineExtra:true,
 rank:rankByUserId.get(userId) ?? null
 },
-0
+0,
+rewardSettings
 );
 })
 .sort(
@@ -443,7 +448,8 @@ leaderboard: await withCreatorLevels([
 ...topRanked,
 ...onlineExtraEntries
 ]),
-topLimit
+topLimit,
+rewards: rewardSettings
 });
 
 }catch(error){

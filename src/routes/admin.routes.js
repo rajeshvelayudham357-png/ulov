@@ -1,5 +1,9 @@
 import { listFemaleDetails, updateFemaleDetails } from "../controllers/femaleDetailsAdmin.controller.js";
 import express from "express";
+import {
+  getLeaderboardRewards,
+  updateLeaderboardRewards,
+} from "../services/leaderboardRewards.service.js";
 import { getAdminCallGames } from "../services/callGameTracking.service.js";
 import {
   createAdminIncentiveHandler,
@@ -1415,6 +1419,36 @@ router.get(
   "/payouts/daily",
   requirePageAccess("daily-payouts"),
   getDailyPayout
+);
+
+// Leaderboard bonus rewards config (no mobile build required)
+router.get(
+  "/leaderboard/rewards",
+  requirePageAccess(["creator-queens", "creators", "daily-payouts", "daily-tasks"]),
+  async (_req, res) => {
+    try {
+      const rewards = await getLeaderboardRewards();
+      return res.json(rewards);
+    } catch (error) {
+      return res.status(500).json({
+        message: error?.message ?? "Unable to load leaderboard rewards",
+      });
+    }
+  }
+);
+
+router.put(
+  "/leaderboard/rewards",
+  requirePageAccess(["creator-queens", "creators", "daily-payouts", "daily-tasks"]),
+  async (req, res) => {
+    try {
+      const rewards = await updateLeaderboardRewards(req.body ?? {});
+      return res.json(rewards);
+    } catch (error) {
+      const message = error?.message ?? "Unable to update leaderboard rewards";
+      return res.status(message.includes("must be") ? 400 : 500).json({ message });
+    }
+  }
 );
 
 // Call games tracking (Live + History, no mobile app changes required)
