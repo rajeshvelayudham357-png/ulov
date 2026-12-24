@@ -4,6 +4,12 @@ import {
   getLeaderboardRewards,
   updateLeaderboardRewards,
 } from "../services/leaderboardRewards.service.js";
+import {
+  getFinancialLossDiagnostics,
+  getFinancialSummary,
+  getMonthlyFinancialCharts,
+  verifyFinancialSummaryPassword,
+} from "../services/financialSummary.service.js";
 import { getAdminCallGames } from "../services/callGameTracking.service.js";
 import {
   createAdminIncentiveHandler,
@@ -1447,6 +1453,75 @@ router.put(
     } catch (error) {
       const message = error?.message ?? "Unable to update leaderboard rewards";
       return res.status(message.includes("must be") ? 400 : 500).json({ message });
+    }
+  }
+);
+
+// Password-protected Financial Summary (server-side password check)
+router.post(
+  "/financial-summary",
+  requirePageAccess(["financial-summary", "revenue", "daily-revenue", "payouts"]),
+  async (req, res) => {
+    try {
+      const { password, from, to } = req.body ?? {};
+      if (!verifyFinancialSummaryPassword(password)) {
+        return res.status(401).json({
+          message: "Incorrect password. Access denied.",
+        });
+      }
+
+      const summary = await getFinancialSummary({ from, to });
+      return res.json(summary);
+    } catch (error) {
+      return res.status(500).json({
+        message: error?.message ?? "Unable to load financial summary",
+      });
+    }
+  }
+);
+
+// Password-protected Monthly Financial Combination Charts
+router.post(
+  "/financial-charts",
+  requirePageAccess(["financial-charts", "financial-summary", "revenue", "daily-revenue", "payouts"]),
+  async (req, res) => {
+    try {
+      const { password } = req.body ?? {};
+      if (!verifyFinancialSummaryPassword(password)) {
+        return res.status(401).json({
+          message: "Incorrect password. Access denied.",
+        });
+      }
+
+      const charts = await getMonthlyFinancialCharts();
+      return res.json(charts);
+    } catch (error) {
+      return res.status(500).json({
+        message: error?.message ?? "Unable to load monthly financial charts",
+      });
+    }
+  }
+);
+
+// Password-protected Loss Diagnostics (creators, recharge packs & bleeders)
+router.post(
+  "/financial-loss-diagnostics",
+  requirePageAccess(["financial-summary", "revenue", "daily-revenue", "payouts"]),
+  async (req, res) => {
+    try {
+      const { password } = req.body ?? {};
+      if (!verifyFinancialSummaryPassword(password)) {
+        return res.status(401).json({
+          message: "Incorrect password. Access denied.",
+        });
+      }
+
+      const diagnostics = await getFinancialLossDiagnostics();
+      return res.json(diagnostics);
+    } catch (error) {
+      return res.status(500).json({
+        message: error?.message ?? "Unable to load loss diagnostics",
+      });
     }
   }
 );
