@@ -7,9 +7,16 @@ import {
 import {
   getFinancialLossDiagnostics,
   getFinancialSummary,
+  getMaleEconomyDiagnostics,
   getMonthlyFinancialCharts,
   verifyFinancialSummaryPassword,
 } from "../services/financialSummary.service.js";
+import {
+  addTaskHourExclusion,
+  listFemaleCreatorsForDropdown,
+  listTaskHourExclusions,
+  removeTaskHourExclusion,
+} from "../services/femaleTaskHourExclusion.service.js";
 import { getAdminCallGames } from "../services/callGameTracking.service.js";
 import {
   createAdminIncentiveHandler,
@@ -692,6 +699,68 @@ router.delete(
 "/master-tasks/:id",
 requirePageAccess("daily-tasks"),
 deleteMasterTask
+);
+
+// Per-creator exclusions for hour-based female daily tasks (no mobile build needed)
+router.get(
+  "/master-tasks/hour-exclusions/creators",
+  requirePageAccess("daily-tasks"),
+  async (_req, res) => {
+    try {
+      const creators = await listFemaleCreatorsForDropdown();
+      return res.json({ creators });
+    } catch (error) {
+      return res.status(500).json({
+        message: error?.message ?? "Unable to load female creators",
+      });
+    }
+  }
+);
+
+router.get(
+  "/master-tasks/hour-exclusions",
+  requirePageAccess("daily-tasks"),
+  async (_req, res) => {
+    try {
+      const exclusions = await listTaskHourExclusions();
+      return res.json({ exclusions });
+    } catch (error) {
+      return res.status(500).json({
+        message: error?.message ?? "Unable to load task hour exclusions",
+      });
+    }
+  }
+);
+
+router.post(
+  "/master-tasks/hour-exclusions",
+  requirePageAccess("daily-tasks"),
+  async (req, res) => {
+    try {
+      const exclusions = await addTaskHourExclusion(req.body ?? {});
+      return res.json({ exclusions });
+    } catch (error) {
+      const msg = error?.message ?? "Unable to add task hour exclusion";
+      return res.status(msg.includes("not found") || msg.includes("valid") ? 400 : 500).json({
+        message: msg,
+      });
+    }
+  }
+);
+
+router.delete(
+  "/master-tasks/hour-exclusions/:userId",
+  requirePageAccess("daily-tasks"),
+  async (req, res) => {
+    try {
+      const exclusions = await removeTaskHourExclusion(req.params.userId);
+      return res.json({ exclusions });
+    } catch (error) {
+      return res.status(500).json({
+        message: error?.message ?? "Unable to remove task hour exclusion",
+      });
+    }
+  }
 );
 
 router.get(
@@ -1503,20 +1572,43 @@ router.post(
   }
 );
 
-// Password-protected Loss Diagnostics (creators, recharge packs & bleeders)
+// Password-protected Male Recharge & Free Coins Loss Diagnostics
 router.post(
-  "/financial-loss-diagnostics",
+  "/financial-male-economy",
   requirePageAccess(["financial-summary", "revenue", "daily-revenue", "payouts"]),
   async (req, res) => {
     try {
-      const { password } = req.body ?? {};
+      const { password, from, to } = req.body ?? {};
       if (!verifyFinancialSummaryPassword(password)) {
         return res.status(401).json({
           message: "Incorrect password. Access denied.",
         });
       }
 
-      const diagnostics = await getFinancialLossDiagnostics();
+      const data = await getMaleEconomyDiagnostics({ from, to });
+      return res.json(data);
+    } catch (error) {
+      return res.status(500).json({
+        message: error?.message ?? "Unable to load male economy diagnostics",
+      });
+    }
+  }
+);
+
+// Password-protected Loss Diagnostics (creators, recharge packs & bleeders)
+router.post(
+  "/financial-loss-diagnostics",
+  requirePageAccess(["financial-summary", "revenue", "daily-revenue", "payouts"]),
+  async (req, res) => {
+    try {
+      const { password, from, to } = req.body ?? {};
+      if (!verifyFinancialSummaryPassword(password)) {
+        return res.status(401).json({
+          message: "Incorrect password. Access denied.",
+        });
+      }
+
+      const diagnostics = await getFinancialLossDiagnostics({ from, to });
       return res.json(diagnostics);
     } catch (error) {
       return res.status(500).json({

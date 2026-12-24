@@ -3,6 +3,12 @@ import { QueryTypes } from "sequelize";
 import { sequelize } from "../config/database.js";
 import { getGstSettings, splitInclusiveGst } from "./gstSettings.service.js";
 import { getLeaderboardRewards } from "./leaderboardRewards.service.js";
+import { getRevenueExcludeUserIds } from "./revenueExcludeUsers.service.js";
+
+const buildExcludeUsersClause = (column, userIds) =>
+  Array.isArray(userIds) && userIds.length > 0
+    ? ` AND ${column} NOT IN (:excludeUserIds)`
+    : "";
 
 const IST_OFFSET = "+05:30";
 const DEFAULT_PASSWORD = process.env.FINANCIAL_SUMMARY_PASSWORD || "357753";
@@ -427,14 +433,23 @@ export const getMonthlyFinancialCharts = async () => {
   };
 };
 
-export const getFinancialLossDiagnostics = async () => {
-  const [gstSettings, diamondSettingRows, rewardSettings] = await Promise.all([
+export const getFinancialLossDiagnostics = async ({ from = null, to = null } = {}) => {
+  const { start, end } = parseDateBounds(from, to);
+
+  const [gstSettings, diamondSettingRows, rewardSettings, liveProductRows] = await Promise.all([
     getGstSettings(),
     sequelize.query(
       "SELECT coinsPerDiamond, inrPerDiamond FROM female_diamond_settings WHERE id = 1 LIMIT 1",
       { type: QueryTypes.SELECT }
     ),
     getLeaderboardRewards(),
+    sequelize.query(
+      `SELECT id, provider, platform, productId, coins, price, currency, displayOrder
+       FROM payment_products
+       WHERE enabled = 1 AND coins > 0 AND price > 0
+       ORDER BY displayOrder ASC, price ASC`,
+      { type: QueryTypes.SELECT }
+    ),
   ]);
 
   const gstPercent = Number(gstSettings?.gstPercent) || 0;
@@ -449,6 +464,22 @@ export const getFinancialLossDiagnostics = async () => {
       (Number(rewardSettings?.rank3) || 0)
   );
 
+  const poRepl = {};
+  const poDateSql = buildDateClause("createdAt", start, end, poRepl, "po");
+
+  const wdRepl = {};
+  const wdDateSql = buildDateClause("updatedAt", start, end, wdRepl, "wd");
+
+  const chRepl = {};
+  const chDateSql = buildDateClause("createdAt", start, end, chRepl, "ch");
+
+  const crRepl = { inrPerCoin, inrPerDiamond };
+  const crWdDateSql = buildDateClause("updatedAt", start, end, crRepl, "cwd");
+  const crTcDateSql = buildDateClause("createdAt", start, end, crRepl, "ctc");
+  const crScDateSql = buildDateClause("COALESCE(claimedAt, createdAt)", start, end, crRepl, "csc");
+  const crIcDateSql = buildDateClause("createdAt", start, end, crRepl, "cic");
+  const crChDateSql = buildDateClause("createdAt", start, end, crRepl, "cch");
+
   const [
     packageRows,
     totalsRow,
@@ -462,30 +493,30 @@ export const getFinancialLossDiagnostics = async () => {
               COALESCE(SUM(amount), 0) AS totalRevenue,
               COALESCE(SUM(coins), 0) AS totalCoins
        FROM payment_orders
-       WHERE status = 'PAID' AND coins > 0
+       WHERE status = 'PAID' AND coins > 0${poDateSql}
        GROUP BY packageId, coins, amount
        ORDER BY totalRevenue DESC
        LIMIT 30`,
-      { type: QueryTypes.SELECT }
+      { replacements: poRepl, type: QueryTypes.SELECT }
     ),
     sequelize.query(
       `SELECT COALESCE(SUM(amount), 0) AS totalRevenue,
               COALESCE(SUM(coins), 0) AS totalCoins
        FROM payment_orders
-       WHERE status = 'PAID'`,
-      { type: QueryTypes.SELECT }
+       WHERE status = 'PAID'${poDateSql}`,
+      { replacements: poRepl, type: QueryTypes.SELECT }
     ),
     sequelize.query(
       `SELECT COALESCE(SUM(amount), 0) AS totalPayouts
        FROM withdraws
-       WHERE status = 'approved'`,
-      { type: QueryTypes.SELECT }
+       WHERE status = 'approved'${wdDateSql}`,
+      { replacements: wdRepl, type: QueryTypes.SELECT }
     ),
     sequelize.query(
       `SELECT COALESCE(SUM(coinsSpent), 0) AS totalCoinsSpent
        FROM call_histories
-       WHERE coinsSpent > 0`,
-      { type: QueryTypes.SELECT }
+       WHERE coinsSpent > 0${chDateSql}`,
+      { replacements: chRepl, type: QueryTypes.SELECT }
     ),
     sequelize.query(
       `SELECT
@@ -505,30 +536,30 @@ export const getFinancialLossDiagnostics = async () => {
        FROM users u
        LEFT JOIN (
           SELECT userId, SUM(amount) AS payoutInr, COUNT(*) AS payoutCount
-          FROM withdraws WHERE status = 'approved' GROUP BY userId
+          FROM withdraws WHERE status = 'approved'${crWdDateSql} GROUP BY userId
        ) w ON w.userId = u.id
        LEFT JOIN (
           SELECT userId, SUM(rewardCoins) AS taskCoins, COUNT(*) AS taskCount
-          FROM female_task_claims GROUP BY userId
+          FROM female_task_claims WHERE 1=1${crTcDateSql} GROUP BY userId
        ) tc ON tc.userId = u.id
        LEFT JOIN (
           SELECT userId, SUM(coins) AS scratchCoins, COUNT(*) AS scratchCount
-          FROM female_scratch_reward_claims GROUP BY userId
+          FROM female_scratch_reward_claims WHERE 1=1${crScDateSql} GROUP BY userId
        ) sc ON sc.userId = u.id
        LEFT JOIN (
           SELECT userId, SUM(rewardDiamonds) AS incentiveDiamonds, COUNT(*) AS incentiveCount
-          FROM female_incentive_claims GROUP BY userId
+          FROM female_incentive_claims WHERE 1=1${crIcDateSql} GROUP BY userId
        ) ic ON ic.userId = u.id
        LEFT JOIN (
           SELECT receiverId AS userId, SUM(coinsSpent) AS callCoinsGenerated, ROUND(SUM(duration) / 60, 1) AS callMinutes
-          FROM call_histories WHERE coinsSpent > 0 GROUP BY receiverId
+          FROM call_histories WHERE coinsSpent > 0${crChDateSql} GROUP BY receiverId
        ) ch ON ch.userId = u.id
        WHERE LOWER(u.gender) = 'female'
          AND (COALESCE(w.payoutInr, 0) > 0 OR COALESCE(tc.taskCoins, 0) > 0 OR COALESCE(sc.scratchCoins, 0) > 0 OR COALESCE(ic.incentiveDiamonds, 0) > 0 OR COALESCE(ch.callCoinsGenerated, 0) > 0)
        ORDER BY (COALESCE(w.payoutInr, 0) + (COALESCE(tc.taskCoins, 0) + COALESCE(sc.scratchCoins, 0)) * :inrPerCoin + COALESCE(ic.incentiveDiamonds, 0) * :inrPerDiamond) DESC
        LIMIT 60`,
       {
-        replacements: { inrPerCoin, inrPerDiamond },
+        replacements: crRepl,
         type: QueryTypes.SELECT,
       }
     ),
@@ -701,7 +732,47 @@ export const getFinancialLossDiagnostics = async () => {
   const underpricedPackCount = packages.filter((p) => p.status === "LOSS").length;
   const unprofitableCreatorCount = creators.filter((c) => c.status === "LOSS").length;
 
+  // Evaluate LIVE enabled recharge packages (payment_products)
+  const livePackages = liveProductRows
+    .map((p) => {
+      const coins = Number(p.coins) || 0;
+      const price = roundMoney(p.price);
+      const grossPerCoin = coins > 0 ? price / coins : 0;
+      const exGstPrice = splitInclusiveGst(price, gstPercent).baseRevenue;
+      const exGstPerCoin = coins > 0 ? exGstPrice / coins : 0;
+      const marginPerCoin = exGstPerCoin - breakEvenPerCoin;
+      const status =
+        exGstPerCoin < breakEvenPerCoin
+          ? "LOSS"
+          : exGstPerCoin < breakEvenPerCoin * 1.18
+            ? "TIGHT"
+            : "HEALTHY";
+
+      return {
+        id: p.id,
+        productId: p.productId,
+        provider: p.provider,
+        platform: p.platform,
+        label: `${coins} coins @ ₹${price}`,
+        coins,
+        price,
+        coinsPer100Inr: price > 0 ? Math.round((coins / price) * 100) : 0,
+        grossPerCoin: Number(grossPerCoin.toFixed(4)),
+        exGstPerCoin: Number(exGstPerCoin.toFixed(4)),
+        marginPerCoin: Number(marginPerCoin.toFixed(4)),
+        status,
+      };
+    })
+    .sort((a, b) => a.exGstPerCoin - b.exGstPerCoin);
+
+  const liveLossPackCount = livePackages.filter((p) => p.status === "LOSS").length;
+
   return {
+    range: {
+      from: from || null,
+      to: to || null,
+      timezone: "Asia/Kolkata",
+    },
     benchmarks: {
       gstPercent,
       inrPerCoin,
@@ -715,11 +786,330 @@ export const getFinancialLossDiagnostics = async () => {
       avgPayoutPerSpentCoin: Number(avgPayoutPerSpentCoin.toFixed(4)),
       avgPayoutPerSoldCoin: Number(avgPayoutPerSoldCoin.toFixed(4)),
       underpricedPackCount,
+      liveLossPackCount,
       unprofitableCreatorCount,
     },
     drivers,
+    livePackages,
     packages: cheapestCoinPacks,
     creators: lossCreators,
+    generatedAt: new Date().toISOString(),
+  };
+};
+
+export const getMaleEconomyDiagnostics = async ({ from = null, to = null } = {}) => {
+  const { start, end } = parseDateBounds(from, to);
+
+  const [gstSettings, excludeUserIds] = await Promise.all([
+    getGstSettings(),
+    getRevenueExcludeUserIds(),
+  ]);
+  const gstPercent = Number(gstSettings?.gstPercent) || 0;
+
+  const poRepl = { excludeUserIds };
+  const poDateSql =
+    buildDateClause("createdAt", start, end, poRepl, "mpo") +
+    buildExcludeUsersClause("userId", excludeUserIds);
+
+  const wtRepl = { excludeUserIds };
+  const wtDateSql =
+    buildDateClause("wt.createdAt", start, end, wtRepl, "mwt") +
+    buildExcludeUsersClause("wt.userId", excludeUserIds);
+
+  const msRepl = { excludeUserIds };
+  const msDateSql =
+    buildDateClause("COALESCE(paidAt, claimedAt, createdAt)", start, end, msRepl, "mms") +
+    buildExcludeUsersClause("userId", excludeUserIds);
+
+  const mtRepl = { excludeUserIds };
+  const mtDateSql =
+    buildDateClause("createdAt", start, end, mtRepl, "mmt") +
+    buildExcludeUsersClause("userId", excludeUserIds);
+
+  const chRepl = { excludeUserIds };
+  const chDateSql =
+    buildDateClause("ch.createdAt", start, end, chRepl, "mch") +
+    buildExcludeUsersClause("ch.callerId", excludeUserIds);
+
+  const topRepl = { excludeUserIds };
+  const topPoSql = buildDateClause("createdAt", start, end, topRepl, "tpo");
+  const topWtSql = buildDateClause("createdAt", start, end, topRepl, "twt");
+  const topMsSql = buildDateClause("COALESCE(paidAt, claimedAt, createdAt)", start, end, topRepl, "tms");
+  const topMtSql = buildDateClause("createdAt", start, end, topRepl, "tmt");
+  const topChSql = buildDateClause("createdAt", start, end, topRepl, "tch");
+  const topExcludeSql = buildExcludeUsersClause("u.id", excludeUserIds);
+
+  const [
+    paidRows,
+    creditBucketRows,
+    maleScratchRows,
+    maleTaskRows,
+    maleDebitRows,
+    maleCallRows,
+    topGrabberRows,
+  ] = await Promise.all([
+    sequelize.query(
+      `SELECT COUNT(*) AS orders,
+              COUNT(DISTINCT userId) AS buyers,
+              COALESCE(SUM(amount), 0) AS totalRevenue,
+              COALESCE(SUM(coins), 0) AS totalPaidCoins
+       FROM payment_orders
+       WHERE status = 'PAID'${poDateSql}`,
+      { replacements: poRepl, type: QueryTypes.SELECT }
+    ),
+    sequelize.query(
+      `SELECT
+          CASE
+            WHEN LOWER(description) LIKE '%manual admin credit%' THEN 'manual_admin'
+            WHEN LOWER(description) LIKE '%daily bonus%' THEN 'daily_bonus'
+            WHEN LOWER(description) LIKE '%welcome%' THEN 'welcome_bonus'
+            WHEN LOWER(description) LIKE '%spin%' THEN 'spin_wheel'
+            WHEN LOWER(description) LIKE '%referral%' THEN 'referral'
+            WHEN LOWER(description) LIKE '%gold recharge%' OR LOWER(description) LIKE '%recharge%' THEN 'recharge_credit'
+            ELSE 'other_credit'
+          END AS bucket,
+          COUNT(*) AS count,
+          COALESCE(SUM(wt.amount), 0) AS coins
+       FROM wallet_transactions wt
+       JOIN users u ON u.id = wt.userId
+       WHERE wt.type = 'credit' AND LOWER(u.gender) = 'male'${wtDateSql}
+       GROUP BY bucket`,
+      { replacements: wtRepl, type: QueryTypes.SELECT }
+    ),
+    sequelize.query(
+      `SELECT COUNT(*) AS count, COALESCE(SUM(coins), 0) AS coins
+       FROM male_scratch_reward_claims
+       WHERE status = 'paid'${msDateSql}`,
+      { replacements: msRepl, type: QueryTypes.SELECT }
+    ),
+    sequelize.query(
+      `SELECT COUNT(*) AS count, COALESCE(SUM(rewardCoins), 0) AS coins
+       FROM male_task_claims
+       WHERE 1=1${mtDateSql}`,
+      { replacements: mtRepl, type: QueryTypes.SELECT }
+    ),
+    sequelize.query(
+      `SELECT COUNT(*) AS count, COALESCE(SUM(wt.amount), 0) AS coins
+       FROM wallet_transactions wt
+       JOIN users u ON u.id = wt.userId
+       WHERE wt.type = 'debit' AND LOWER(u.gender) = 'male'${wtDateSql}`,
+      { replacements: wtRepl, type: QueryTypes.SELECT }
+    ),
+    sequelize.query(
+      `SELECT COUNT(*) AS calls, COALESCE(SUM(ch.coinsSpent), 0) AS coinsSpent
+       FROM call_histories ch
+       JOIN users u ON u.id = ch.callerId
+       WHERE ch.coinsSpent > 0 AND LOWER(u.gender) = 'male'${chDateSql}`,
+      { replacements: chRepl, type: QueryTypes.SELECT }
+    ),
+    sequelize.query(
+      `SELECT
+          u.id AS userId,
+          COALESCE(NULLIF(u.nickname, ''), NULLIF(u.name, 'New User'), u.username, CONCAT('User #', u.id)) AS name,
+          u.username,
+          COALESCE(po.paidInr, 0) AS paidInr,
+          COALESCE(po.paidCoins, 0) AS paidCoins,
+          COALESCE(po.paidOrders, 0) AS paidOrders,
+          COALESCE(wt.dailyCoins, 0) AS dailyCoins,
+          COALESCE(wt.welcomeCoins, 0) AS welcomeCoins,
+          COALESCE(wt.adminCoins, 0) AS adminCoins,
+          COALESCE(ms.scratchCoins, 0) AS scratchCoins,
+          COALESCE(mt.taskCoins, 0) AS taskCoins,
+          COALESCE(ch.callCoinsSpent, 0) AS callCoinsSpent,
+          COALESCE(w.balance, 0) AS walletBalance
+       FROM users u
+       LEFT JOIN wallets w ON w.userId = u.id
+       LEFT JOIN (
+          SELECT userId, SUM(amount) AS paidInr, SUM(coins) AS paidCoins, COUNT(*) AS paidOrders
+          FROM payment_orders WHERE status = 'PAID'${topPoSql} GROUP BY userId
+       ) po ON po.userId = u.id
+       LEFT JOIN (
+          SELECT userId,
+                 SUM(CASE WHEN LOWER(description) LIKE '%daily bonus%' THEN amount ELSE 0 END) AS dailyCoins,
+                 SUM(CASE WHEN LOWER(description) LIKE '%welcome%' THEN amount ELSE 0 END) AS welcomeCoins,
+                 SUM(CASE WHEN LOWER(description) LIKE '%manual admin credit%' THEN amount ELSE 0 END) AS adminCoins
+          FROM wallet_transactions WHERE type = 'credit'${topWtSql} GROUP BY userId
+       ) wt ON wt.userId = u.id
+       LEFT JOIN (
+          SELECT userId, SUM(coins) AS scratchCoins
+          FROM male_scratch_reward_claims WHERE status = 'paid'${topMsSql} GROUP BY userId
+       ) ms ON ms.userId = u.id
+       LEFT JOIN (
+          SELECT userId, SUM(rewardCoins) AS taskCoins
+          FROM male_task_claims WHERE 1=1${topMtSql} GROUP BY userId
+       ) mt ON mt.userId = u.id
+       LEFT JOIN (
+          SELECT callerId AS userId, SUM(coinsSpent) AS callCoinsSpent
+          FROM call_histories WHERE coinsSpent > 0${topChSql} GROUP BY callerId
+       ) ch ON ch.userId = u.id
+       WHERE LOWER(u.gender) = 'male'${topExcludeSql}
+         AND (COALESCE(wt.dailyCoins, 0) + COALESCE(wt.welcomeCoins, 0) + COALESCE(ms.scratchCoins, 0) + COALESCE(mt.taskCoins, 0)) > 0
+       ORDER BY (COALESCE(wt.dailyCoins, 0) + COALESCE(wt.welcomeCoins, 0) + COALESCE(ms.scratchCoins, 0) + COALESCE(mt.taskCoins, 0)) DESC
+       LIMIT 50`,
+      { replacements: topRepl, type: QueryTypes.SELECT }
+    ),
+  ]);
+
+  const paidOrders = Number(paidRows?.[0]?.orders) || 0;
+  const paidBuyers = Number(paidRows?.[0]?.buyers) || 0;
+  const totalRevenue = roundMoney(paidRows?.[0]?.totalRevenue);
+  const { baseRevenue } = splitInclusiveGst(totalRevenue, gstPercent);
+  const totalPaidCoins = Number(paidRows?.[0]?.totalPaidCoins) || 0;
+  const avgExGstPerCoin = totalPaidCoins > 0 ? baseRevenue / totalPaidCoins : 0.34;
+
+  const bucketMap = new Map();
+  for (const r of creditBucketRows) {
+    bucketMap.set(String(r.bucket), {
+      count: Number(r.count) || 0,
+      coins: Number(r.coins) || 0,
+    });
+  }
+
+  const manualAdmin = bucketMap.get("manual_admin") || { count: 0, coins: 0 };
+  const dailyBonus = bucketMap.get("daily_bonus") || { count: 0, coins: 0 };
+  const welcomeBonus = bucketMap.get("welcome_bonus") || { count: 0, coins: 0 };
+  const spinWheel = bucketMap.get("spin_wheel") || { count: 0, coins: 0 };
+  const referral = bucketMap.get("referral") || { count: 0, coins: 0 };
+  const otherCredit = bucketMap.get("other_credit") || { count: 0, coins: 0 };
+  const maleScratch = {
+    count: Number(maleScratchRows?.[0]?.count) || 0,
+    coins: Number(maleScratchRows?.[0]?.coins) || 0,
+  };
+  const maleTask = {
+    count: Number(maleTaskRows?.[0]?.count) || 0,
+    coins: Number(maleTaskRows?.[0]?.coins) || 0,
+  };
+
+  const sources = [
+    {
+      key: "welcome_bonus",
+      label: "Welcome Offer Bonus",
+      count: welcomeBonus.count,
+      coins: welcomeBonus.coins,
+      estValueInr: roundMoney(welcomeBonus.coins * avgExGstPerCoin),
+      color: "#8B5CF6",
+    },
+    {
+      key: "daily_bonus",
+      label: "Daily Bonus Coins",
+      count: dailyBonus.count,
+      coins: dailyBonus.coins,
+      estValueInr: roundMoney(dailyBonus.coins * avgExGstPerCoin),
+      color: "#3B82F6",
+    },
+    {
+      key: "scratch_reward",
+      label: "Paid Scratch Reward Claims",
+      count: maleScratch.count,
+      coins: maleScratch.coins,
+      estValueInr: roundMoney(maleScratch.coins * avgExGstPerCoin),
+      color: "#F59E0B",
+    },
+    {
+      key: "task_claims",
+      label: "Male Task Claims",
+      count: maleTask.count,
+      coins: maleTask.coins,
+      estValueInr: roundMoney(maleTask.coins * avgExGstPerCoin),
+      color: "#EC4899",
+    },
+  ].sort((a, b) => b.coins - a.coins);
+
+  const totalFreeCoins = sources.reduce((sum, s) => sum + s.coins, 0);
+  const totalFreeValueInr = roundMoney(totalFreeCoins * avgExGstPerCoin);
+  const totalDebitedCoins = Number(maleDebitRows?.[0]?.coins) || 0;
+  const totalCallCoinsSpent = Number(maleCallRows?.[0]?.coinsSpent) || 0;
+  const freeToPaidRatio =
+    totalPaidCoins > 0 ? roundMoney((totalFreeCoins / totalPaidCoins) * 100) : 0;
+
+  // Estimate free coins actually consumed: any debit/call spend above paid coins sold
+  const estimatedFreeCoinsUtilized = Math.min(
+    totalFreeCoins,
+    Math.max(0, Math.max(totalDebitedCoins, totalCallCoinsSpent) - totalPaidCoins)
+  );
+  const freeUtilizationPercent =
+    totalFreeCoins > 0
+      ? roundMoney((estimatedFreeCoinsUtilized / totalFreeCoins) * 100)
+      : 0;
+
+  const sourcesWithPct = sources.map((s) => ({
+    ...s,
+    pctOfFreeCoins:
+      totalFreeCoins > 0 ? roundMoney((s.coins / totalFreeCoins) * 100) : 0,
+    pctOfPaidCoins:
+      totalPaidCoins > 0 ? roundMoney((s.coins / totalPaidCoins) * 100) : 0,
+    severity:
+      totalPaidCoins > 0 && s.coins / totalPaidCoins >= 0.15
+        ? "CRITICAL"
+        : totalPaidCoins > 0 && s.coins / totalPaidCoins >= 0.04
+          ? "WARNING"
+          : "HEALTHY",
+  }));
+
+  const topGrabbers = topGrabberRows.map((u) => {
+    const dailyCoins = Number(u.dailyCoins) || 0;
+    const welcomeCoins = Number(u.welcomeCoins) || 0;
+    const adminCoins = Number(u.adminCoins) || 0;
+    const scratchCoins = Number(u.scratchCoins) || 0;
+    const taskCoins = Number(u.taskCoins) || 0;
+    const freeTotal = dailyCoins + welcomeCoins + scratchCoins + taskCoins;
+    const paidInr = roundMoney(u.paidInr);
+    const paidCoins = Number(u.paidCoins) || 0;
+    const status =
+      paidInr === 0 && freeTotal >= 200
+        ? "FREE_LOADER"
+        : freeTotal > paidCoins && freeTotal >= 300
+          ? "HIGH_FREE_RATIO"
+          : "HEALTHY";
+
+    return {
+      userId: Number(u.userId),
+      name: u.name || `User #${u.userId}`,
+      username: u.username || "",
+      paidInr,
+      paidCoins,
+      paidOrders: Number(u.paidOrders) || 0,
+      dailyCoins,
+      welcomeCoins,
+      adminCoins,
+      scratchCoins,
+      taskCoins,
+      freeTotal,
+      estFreeValueInr: roundMoney(freeTotal * avgExGstPerCoin),
+      callCoinsSpent: Number(u.callCoinsSpent) || 0,
+      walletBalance: Number(u.walletBalance) || 0,
+      status,
+    };
+  });
+
+  const freeLoaderCount = topGrabbers.filter((g) => g.status === "FREE_LOADER").length;
+
+  return {
+    range: {
+      from: from || null,
+      to: to || null,
+      timezone: "Asia/Kolkata",
+    },
+    summary: {
+      paidOrders,
+      paidBuyers,
+      totalRevenue,
+      baseRevenue,
+      totalPaidCoins,
+      avgExGstPerCoin: Number(avgExGstPerCoin.toFixed(4)),
+      totalFreeCoins,
+      totalFreeValueInr,
+      freeToPaidRatio,
+      totalDebitedCoins,
+      totalCallCoinsSpent,
+      estimatedFreeCoinsUtilized,
+      freeUtilizationPercent,
+      freeLoaderCount,
+      excludedUserCount: excludeUserIds.length,
+      biggestSource: sourcesWithPct[0] || null,
+    },
+    sources: sourcesWithPct,
+    topGrabbers,
     generatedAt: new Date().toISOString(),
   };
 };

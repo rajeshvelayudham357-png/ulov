@@ -10,6 +10,7 @@ getFemaleOnlineTimeStats,
 recordFemaleDailyLogin,
 recordFemaleOnlineHeartbeat
 } from "../services/femaleOnlineTime.service.js";
+import { isTaskHoursHiddenForUser } from "../services/femaleTaskHourExclusion.service.js";
 import {
 CallHistory,
 Earning,
@@ -641,7 +642,8 @@ const [
 onlineStats,
 callStats,
 goldStats,
-claimedKeys
+claimedKeys,
+hideTaskHours
 ]=
 await Promise.all([
 getFemaleOnlineTimeStats(userId),
@@ -653,7 +655,8 @@ getGoldStats(
 userId,
 dateKey
 ),
-getClaimedTaskKeys(userId)
+getClaimedTaskKeys(userId),
+isTaskHoursHiddenForUser(userId)
 ]);
 
 const stats = {
@@ -666,10 +669,13 @@ goldEarnedToday:goldStats.goldEarnedToday,
 totalGold:goldStats.totalGold
 };
 
+const masterTasks = await getMasterFemaleTasks();
+const visibleMasterTasks = hideTaskHours
+  ? masterTasks.filter((task) => !(Number(task.requirements?.minOnlineMinutes) > 0))
+  : masterTasks;
+
 const tasks =
-(
-await getMasterFemaleTasks()
-).map(
+visibleMasterTasks.map(
 (task)=>
 buildTaskProgress(
 task,
@@ -680,6 +686,7 @@ claimedKeys
 
 return {
 activityDate:dateKey,
+hideTaskHours:Boolean(hideTaskHours),
 stats,
 onlineTime:onlineStats,
 tasks,
