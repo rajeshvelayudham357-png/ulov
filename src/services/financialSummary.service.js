@@ -4,6 +4,7 @@ import { sequelize } from "../config/database.js";
 import { getGstSettings, splitInclusiveGst } from "./gstSettings.service.js";
 import { getLeaderboardRewards } from "./leaderboardRewards.service.js";
 import { getRevenueExcludeUserIds } from "./revenueExcludeUsers.service.js";
+import { getAllPurchasablePackages } from "../constants/goldPackages.js";
 
 const buildExcludeUsersClause = (column, userIds) =>
   Array.isArray(userIds) && userIds.length > 0
@@ -436,21 +437,34 @@ export const getMonthlyFinancialCharts = async () => {
 export const getFinancialLossDiagnostics = async ({ from = null, to = null } = {}) => {
   const { start, end } = parseDateBounds(from, to);
 
-  const [gstSettings, diamondSettingRows, rewardSettings, liveProductRows] = await Promise.all([
+  const [gstSettings, diamondSettingRows, rewardSettings, purchasable] = await Promise.all([
     getGstSettings(),
     sequelize.query(
       "SELECT coinsPerDiamond, inrPerDiamond FROM female_diamond_settings WHERE id = 1 LIMIT 1",
       { type: QueryTypes.SELECT }
     ),
     getLeaderboardRewards(),
-    sequelize.query(
-      `SELECT id, provider, platform, productId, coins, price, currency, displayOrder
-       FROM payment_products
-       WHERE enabled = 1 AND coins > 0 AND price > 0
-       ORDER BY displayOrder ASC, price ASC`,
-      { type: QueryTypes.SELECT }
-    ),
+    getAllPurchasablePackages(),
   ]);
+
+  const liveProductRows = [
+    ...(purchasable?.regular || []).map((p) => ({
+      id: `reg_${p.id}`,
+      productId: `Regular #${p.id}`,
+      provider: "regular",
+      platform: "Regular Gold",
+      coins: Number(p.coins) || 0,
+      price: Number(p.price) || 0,
+    })),
+    ...(purchasable?.bonus || []).map((p) => ({
+      id: `bonus_${p.id}`,
+      productId: p.badge || `Bonus #${p.id}`,
+      provider: "bonus",
+      platform: "Bonus Gold",
+      coins: Number(p.coins) || 0,
+      price: Number(p.price) || 0,
+    })),
+  ].filter((p) => p.coins > 0 && p.price > 0);
 
   const gstPercent = Number(gstSettings?.gstPercent) || 0;
   const diamondRow = diamondSettingRows?.[0] || {};
